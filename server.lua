@@ -170,7 +170,7 @@ end
 --- @return boolean success
 local function transactionSync(queries)
     if type(queries) ~= 'table' or #queries == 0 then
-        return true
+        return true, 'committed'
     end
 
     local isPostgres = MySQL.config.driver == 'postgres'
@@ -213,12 +213,11 @@ local function transactionSync(queries)
     print('[oblsk_connector] Executing transaction: ' .. #statements .. ' statement(s)')
 
     PerformHttpRequest('http://127.0.0.1:3000/transaction', function(statusCode, response, headers)
-        if statusCode == 200 then
-            local success, data = pcall(json.decode, response)
-            if success and data then
-                result = data
-            end
-        else
+        local decoded, data = pcall(json.decode, response or '')
+        if decoded and type(data) == 'table' then
+            result = data
+        end
+        if statusCode ~= 200 then
             if statusCode ~= 0 then
                 print('[oblsk_connector] Transaction HTTP Error ' .. statusCode .. ': ' .. (response or 'No response'))
             end
@@ -236,10 +235,20 @@ local function transactionSync(queries)
 
     if not requestDone then
         print('[oblsk_connector] Warning: transaction HTTP request timed out after 4 seconds')
-        return false
+        return false, 'unknown'
     end
 
-    return result.success == true
+    if result.outcome == 'committed' or result.outcome == 'rolled_back'
+        or result.outcome == 'not_started' or result.outcome == 'unknown' then
+        return result.success == true, result.outcome
+    end
+
+    -- A legacy sidecar success response implies COMMIT completed. A legacy
+    -- failure has no rollback proof, so keep it explicitly outcome-unknown.
+    if result.success == true then
+        return true, 'committed'
+    end
+    return false, 'unknown'
 end
 
 local function init()

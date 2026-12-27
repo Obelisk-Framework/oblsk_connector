@@ -1,0 +1,57 @@
+name: Database transaction integration
+
+on:
+  pull_request:
+  push:
+
+jobs:
+  transactions:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_DATABASE: obelisk_test
+          MARIADB_USER: obelisk_test
+          MARIADB_PASSWORD: test-only-password
+          MARIADB_ROOT_PASSWORD: test-only-root-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: obelisk_test
+          POSTGRES_USER: obelisk_test
+          POSTGRES_PASSWORD: test-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U obelisk_test -d obelisk_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      OBELISK_RUN_DB_INTEGRATION: '1'
+      OBELISK_TEST_MYSQL_HOST: 127.0.0.1
+      OBELISK_TEST_MYSQL_PORT: 3306
+      OBELISK_TEST_MYSQL_USER: obelisk_test
+      OBELISK_TEST_MYSQL_PASSWORD: test-only-password
+      OBELISK_TEST_MYSQL_DATABASE: obelisk_test
+      OBELISK_TEST_POSTGRES_HOST: 127.0.0.1
+      OBELISK_TEST_POSTGRES_PORT: 5432
+      OBELISK_TEST_POSTGRES_USER: obelisk_test
+      OBELISK_TEST_POSTGRES_PASSWORD: test-only-password
+      OBELISK_TEST_POSTGRES_DATABASE: obelisk_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npm test
