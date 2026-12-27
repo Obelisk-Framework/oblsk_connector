@@ -2,8 +2,10 @@ const http = require('http');
 const mysql = require('mysql2/promise');
 const { Pool: PgPool } = require('pg');
 const { assertExpectedAffectedRows } = require('./transaction-invariants');
+const { createQueryProfiler } = require('./query-profiler');
 
 const PORT = process.env.MYSQL_SERVER_PORT || 3000;
+const profiler = createQueryProfiler({ enabled: process.env.OBELISK_CONNECTOR_PROFILE === '1' });
 
 let pools = {};
 
@@ -61,10 +63,12 @@ const server = http.createServer(async (req, res) => {
         });
 
         req.on('end', async () => {
+            const startedAt = profiler.start();
+            let driver = 'unknown';
             try {
                 const payload = JSON.parse(body);
                 const query = payload.query;
-                const driver = payload.driver || 'mysql';
+                driver = payload.driver || 'mysql';
                 const host = payload.host || 'localhost';
                 const port = payload.port || (driver === 'postgres' ? 5432 : 3306);
                 const user = payload.user || 'root';
@@ -72,12 +76,11 @@ const server = http.createServer(async (req, res) => {
                 const database = payload.database || 'fivem';
 
                 if (!query) {
+                    profiler.finish('query', driver, startedAt, 'rejected', 0);
                     res.writeHead(400);
                     res.end(JSON.stringify({ error: 'No query provided' }));
                     return;
                 }
-
-                console.log('[Query]', query.substring(0, 100) + (query.length > 100 ? '...' : ''));
 
                 const pool = await getPool(driver, { host, port, user, password, database });
 
@@ -90,7 +93,6 @@ const server = http.createServer(async (req, res) => {
                     // throws on a non-array values argument.
                     const values = Array.isArray(payload.params) ? payload.params : [];
                     const result = await pool.query(text, values);
-                    console.log('[Result] Row count:', result.rowCount, 'Rows returned:', result.rows.length);
 
                     if (/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) {
                         // With RETURNING <pk> (see QueryBuilder:insert), the first
@@ -103,12 +105,14 @@ const server = http.createServer(async (req, res) => {
                         // (string or otherwise) for genuinely huge bigints.
                         const numericInsertId = Number(rawInsertId);
                         const insertId = Number.isSafeInteger(numericInsertId) ? numericInsertId : rawInsertId;
+                        profiler.finish('query', driver, startedAt, 'ok', result.rowCount || 0);
                         res.writeHead(200);
                         res.end(JSON.stringify({
                             insertId: insertId || 0,
                             affectedRows: result.rowCount || 0
                         }));
                     } else {
+                        profiler.finish('query', driver, startedAt, 'ok', result.rows.length);
                         res.writeHead(200);
                         res.end(JSON.stringify(result.rows));
                     }
@@ -119,7 +123,8 @@ const server = http.createServer(async (req, res) => {
 
                 try {
                     const [rows] = await connection.query(query);
-                    console.log('[Result] Affected rows:', rows.affectedRows || 0, 'Rows returned:', Array.isArray(rows) ? rows.length : 0);
+                    const count = Array.isArray(rows) ? rows.length : Number(rows.affectedRows || 0);
+                    profiler.finish('query', driver, startedAt, 'ok', count);
 
                     // For INSERT/UPDATE/DELETE queries, return metadata
                     if (rows.insertId !== undefined || rows.affectedRows !== undefined) {
@@ -137,6 +142,7 @@ const server = http.createServer(async (req, res) => {
                     connection.release();
                 }
             } catch (error) {
+                profiler.finish('query', driver, startedAt, 'error', 0);
                 console.error('Query error:', error.message);
                 res.writeHead(500);
                 res.end(JSON.stringify({ error: error.message }));
@@ -150,10 +156,14 @@ const server = http.createServer(async (req, res) => {
         });
 
         req.on('end', async () => {
+            const startedAt = profiler.start();
+            let driver = 'unknown';
+            let statementCount = 0;
             try {
                 const payload = JSON.parse(body);
                 const queries = payload.queries;
-                const driver = payload.driver || 'mysql';
+                driver = payload.driver || 'mysql';
+                statementCount = Array.isArray(queries) ? queries.length : 0;
                 const host = payload.host || 'localhost';
                 const port = payload.port || (driver === 'postgres' ? 5432 : 3306);
                 const user = payload.user || 'root';
@@ -161,12 +171,11 @@ const server = http.createServer(async (req, res) => {
                 const database = payload.database || 'fivem';
 
                 if (!Array.isArray(queries) || queries.length === 0) {
+                    profiler.finish('transaction', driver, startedAt, 'rejected', 0);
                     res.writeHead(400);
                     res.end(JSON.stringify({ success: false, outcome: 'not_started', error: 'No queries provided' }));
                     return;
                 }
-
-                console.log('[Transaction]', queries.length, 'statement(s)');
 
                 const pool = await getPool(driver, { host, port, user, password, database });
 
@@ -185,6 +194,7 @@ const server = http.createServer(async (req, res) => {
                         phase = 'committing';
                         await client.query('COMMIT');
                         phase = 'committed';
+                        profiler.finish('transaction', driver, startedAt, 'ok', queries.length);
                         res.writeHead(200);
                         res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                     } catch (error) {
@@ -203,6 +213,7 @@ const server = http.createServer(async (req, res) => {
                                 console.error('Rollback error:', rollbackError.message);
                             }
                         }
+                        profiler.finish('transaction', driver, startedAt, 'error', queries.length);
                         console.error('Transaction error:', error.message);
                         res.writeHead(500);
                         res.end(JSON.stringify({ success: false, outcome, error: error.message }));
@@ -228,6 +239,7 @@ const server = http.createServer(async (req, res) => {
                     phase = 'committing';
                     await connection.commit();
                     phase = 'committed';
+                    profiler.finish('transaction', driver, startedAt, 'ok', queries.length);
                     res.writeHead(200);
                     res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                 } catch (error) {
@@ -246,6 +258,7 @@ const server = http.createServer(async (req, res) => {
                             console.error('Rollback error:', rollbackError.message);
                         }
                     }
+                    profiler.finish('transaction', driver, startedAt, 'error', queries.length);
                     console.error('Transaction error:', error.message);
                     res.writeHead(500);
                     res.end(JSON.stringify({ success: false, outcome, error: error.message }));
@@ -253,6 +266,7 @@ const server = http.createServer(async (req, res) => {
                     connection.release();
                 }
             } catch (error) {
+                profiler.finish('transaction', driver, startedAt, 'error', statementCount);
                 console.error('Transaction error:', error.message);
                 res.writeHead(500);
                 res.end(JSON.stringify({ success: false, outcome: 'not_started', error: error.message }));
