@@ -2,6 +2,7 @@ const http = require('http');
 const mysql = require('mysql2/promise');
 const { Pool: PgPool } = require('pg');
 const { assertExpectedAffectedRows } = require('./transaction-invariants');
+const { formatPostgresQueryResult } = require('./postgres-query-result');
 
 const PORT = process.env.MYSQL_SERVER_PORT || 3000;
 
@@ -92,26 +93,8 @@ const server = http.createServer(async (req, res) => {
                     const result = await pool.query(text, values);
                     console.log('[Result] Row count:', result.rowCount, 'Rows returned:', result.rows.length);
 
-                    if (/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) {
-                        // With RETURNING <pk> (see QueryBuilder:insert), the first
-                        // column of the first returned row is the new row's id.
-                        const rawInsertId = result.rows.length > 0 ? Object.values(result.rows[0])[0] : 0;
-                        // `pg` returns int8/bigint columns as strings to avoid
-                        // precision loss beyond Number.MAX_SAFE_INTEGER. Coerce
-                        // to a number when that's safe (the common case for
-                        // serial/int primary keys); fall back to the raw value
-                        // (string or otherwise) for genuinely huge bigints.
-                        const numericInsertId = Number(rawInsertId);
-                        const insertId = Number.isSafeInteger(numericInsertId) ? numericInsertId : rawInsertId;
-                        res.writeHead(200);
-                        res.end(JSON.stringify({
-                            insertId: insertId || 0,
-                            affectedRows: result.rowCount || 0
-                        }));
-                    } else {
-                        res.writeHead(200);
-                        res.end(JSON.stringify(result.rows));
-                    }
+                    res.writeHead(200);
+                    res.end(JSON.stringify(formatPostgresQueryResult(result)));
                     return;
                 }
 
