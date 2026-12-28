@@ -38,13 +38,26 @@ local function parseQuery(query, params)
     return result
 end
 
+local function percentDecode(value)
+    return (value:gsub('%%(%x%x)', function(hex)
+        return string.char(tonumber(hex, 16))
+    end))
+end
+
 local function parseConnectionString(connectionString)
     if not connectionString or connectionString == '' then
         return nil
     end
 
     local config = {}
-    local scheme, userPass, hostPath = connectionString:match('^(%a+)://([^@]+)@(.+)$')
+    local scheme, remainder = connectionString:match('^([%a][%w+%.%-]*)://(.+)$')
+    local userPass, hostPath
+    if remainder then
+        userPass, hostPath = remainder:match('^([^@]+)@(.+)$')
+    end
+    if not userPass or not hostPath then
+        scheme = nil
+    end
 
     local defaultPort = 3306
     if scheme == 'postgres' or scheme == 'postgresql' then
@@ -52,7 +65,11 @@ local function parseConnectionString(connectionString)
     end
 
     if userPass then
-        config.user, config.password = userPass:match('([^:]+):(.+)')
+        local user, password = userPass:match('^([^:]+):(.*)$')
+        if user then
+            config.user = percentDecode(user)
+            config.password = percentDecode(password)
+        end
     end
 
     if hostPath then
@@ -260,7 +277,7 @@ local function init()
         local parsed = parseConnectionString(connectionString)
         if parsed then
             for k, v in pairs(parsed) do
-                if v and v ~= '' then
+                if k == 'password' or (v and v ~= '') then
                     MySQL.config[k] = v
                     Connector.config[k] = v
                 end
