@@ -10,7 +10,8 @@ lua54 'yes'
 exports {
     'executeSync',
     'execute',
-    'transactionSync'
+    'transactionSync',
+    'isReady'
 }
 
 server_scripts {

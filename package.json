@@ -4,7 +4,9 @@
   "description": "Native MySQL Connector for Obelisk Framework",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test tests/index.test.js",
+    "test:readiness": "lua5.4 tests/server_readiness_spec.lua"
   },
   "dependencies": {
     "mysql2": "^3.6.5",
