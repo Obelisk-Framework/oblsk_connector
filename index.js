@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const mysql = require('mysql2/promise');
 const { Pool: PgPool } = require('pg');
+const { TransactionSessions } = require('./transaction-sessions');
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 3000;
@@ -198,6 +199,11 @@ function createConnectorServer({
         return poolPromise;
     }
 
+    const transactionSessions = new TransactionSessions({
+        getPool: async () => getPool(),
+        toPositionalParams,
+    });
+
     async function verifyDatabaseConnection() {
         const pool = await getPool();
         if (databaseConfig.driver === 'postgres') {
@@ -375,6 +381,45 @@ function createConnectorServer({
             return;
         }
 
+        if (req.method === 'POST' && ['/transaction/begin', '/transaction/query', '/transaction/finish'].includes(req.url)) {
+            readJsonBody(req, res, async (payload) => {
+                if (!databaseConfig) {
+                    sendJson(res, 503, { outcome: 'not_started' });
+                    return;
+                }
+
+                try {
+                    if (req.url === '/transaction/begin') {
+                        const result = await transactionSessions.begin(databaseConfig.driver, databaseConfig);
+                        sendJson(res, result.id ? 200 : 503, result);
+                        return;
+                    }
+
+                    if (req.url === '/transaction/query') {
+                        if (typeof payload.sessionId !== 'string' || payload.sessionId.length === 0
+                            || typeof payload.query !== 'string' || payload.query.length === 0) {
+                            sendJson(res, 400, { error: 'Invalid transaction query' });
+                            return;
+                        }
+                        const result = await transactionSessions.execute(
+                            payload.sessionId,
+                            payload.query,
+                            Array.isArray(payload.params) ? payload.params : [],
+                        );
+                        sendJson(res, 200, result);
+                        return;
+                    }
+
+                    const result = await transactionSessions.finish(payload.sessionId, payload.commit === true);
+                    sendJson(res, result.outcome === 'unknown' ? 500 : 200, result);
+                } catch (error) {
+                    console.error('[oblsk_connector] transaction session operation failed:', error.message);
+                    sendJson(res, 500, { error: 'Database transaction session failed' });
+                }
+            });
+            return;
+        }
+
         if (req.method === 'POST' && req.url === '/transaction') {
             readJsonBody(req, res, async (payload) => {
                 if (!databaseConfig) {
@@ -485,6 +530,7 @@ function createConnectorServer({
     });
 
     server.closeDatabasePool = async () => {
+        await transactionSessions.closeAll();
         if (poolPromise) {
             const pool = await poolPromise;
             await pool.end();

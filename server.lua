@@ -58,7 +58,7 @@ local function parseConnectionString(connectionString)
     return config
 end
 
-function MySQL.executeSync(query, params)
+function MySQL.executeSync(query, params, transactionId)
     if not query or query == '' then
         return {}
     end
@@ -67,16 +67,23 @@ function MySQL.executeSync(query, params)
     local requestError = nil
     local requestDone = false
 
-    local payload = json.encode({
-        query = query,
-        params = (params and #params > 0) and params or nil,
-    })
+    local endpoint = connectorBaseUrl .. '/query'
+    local payload
+    if transactionId then
+        endpoint = connectorBaseUrl .. '/transaction/query'
+        payload = json.encode({ sessionId = transactionId, query = query, params = params or {} })
+    else
+        payload = json.encode({
+            query = query,
+            params = (params and #params > 0) and params or nil,
+        })
+    end
 
     if debugQueries then
         print('[oblsk_connector] Executing query: ' .. query:sub(1, 100))
     end
     
-    PerformHttpRequest(connectorBaseUrl .. '/query', function(statusCode, response, headers)
+    PerformHttpRequest(endpoint, function(statusCode, response, headers)
         if statusCode == 200 then
             local success, data = pcall(json.decode, response or '')
             if success and data ~= nil then
@@ -116,7 +123,7 @@ Connector.ready = false
 local initializationComplete = false
 Connector.config = MySQL.config
 
-local function executeSync(query, params)
+local function executeSync(query, params, transactionId)
     if not Connector.ready then
         error('[oblsk_connector] connector is not securely configured', 2)
     end
@@ -124,7 +131,61 @@ local function executeSync(query, params)
         return {}
     end
 
-    return MySQL.executeSync(query, params)
+    return MySQL.executeSync(query, params, transactionId)
+end
+
+local function beginTransactionSync()
+    if not Connector.ready then return nil, 'not_started' end
+
+    local result = nil
+    local requestDone = false
+    PerformHttpRequest(connectorBaseUrl .. '/transaction/begin', function(statusCode, response)
+        if statusCode == 200 then
+            local success, data = pcall(json.decode, response or '')
+            if success and type(data) == 'table' and type(data.id) == 'string' and data.id ~= '' then
+                result = data.id
+            end
+        end
+        requestDone = true
+    end, 'POST', '{}', connectorHeaders())
+
+    local timeout = 0
+    while not requestDone and timeout < 400 do
+        Citizen.Wait(10)
+        timeout = timeout + 1
+    end
+
+    if result then return result end
+    return nil, 'not_started'
+end
+
+local function finishTransactionSync(transactionId, commit)
+    if not Connector.ready or type(transactionId) ~= 'string' or transactionId == '' then
+        return false, 'unknown'
+    end
+
+    local result = nil
+    local requestDone = false
+    PerformHttpRequest(connectorBaseUrl .. '/transaction/finish', function(statusCode, response)
+        local success, data = pcall(json.decode, response or '')
+        if success and type(data) == 'table' then
+            result = data
+        elseif statusCode == 200 then
+            result = { outcome = 'unknown' }
+        end
+        requestDone = true
+    end, 'POST', json.encode({ sessionId = transactionId, commit = commit == true }), connectorHeaders())
+
+    local timeout = 0
+    while not requestDone and timeout < 400 do
+        Citizen.Wait(10)
+        timeout = timeout + 1
+    end
+
+    if not requestDone or not result then return false, 'unknown' end
+    if result.outcome == 'committed' then return true, 'committed' end
+    if result.outcome == 'rolled_back' then return false, 'rolled_back' end
+    return false, 'unknown'
 end
 
 local function execute(query, params, callback)
@@ -318,6 +379,8 @@ end
 exports('executeSync', executeSync)
 exports('execute', execute)
 exports('transactionSync', transactionSync)
+exports('beginTransactionSync', beginTransactionSync)
+exports('finishTransactionSync', finishTransactionSync)
 exports('isReady', function()
     while not initializationComplete do
         Citizen.Wait(0)

@@ -33,6 +33,12 @@ PerformHttpRequest = function(url, callback, method, body, headers)
         callback(200, '{"success":true}', {})
     elseif url:match('/transaction$') then
         callback(200, '{"success":true,"outcome":"committed"}', {})
+    elseif url:match('/transaction/begin$') then
+        callback(200, '{"id":"session-id-for-test"}', {})
+    elseif url:match('/transaction/query$') then
+        callback(200, '[]', {})
+    elseif url:match('/transaction/finish$') then
+        callback(200, '{"success":true,"outcome":"committed"}', {})
     else
         callback(200, '[]', {})
     end
@@ -69,6 +75,24 @@ assert(requests[4].body:find('expectedAffectedRows', 1, true), 'transaction inva
 assert(requests[4].body:find('"values":%[1%]', 1), 'transaction values must be bound, not interpolated')
 assert(not requests[4].body:find('balance = 1', 1, true), 'no client-side interpolation may appear in transaction SQL')
 
+local sessionId = registeredExports.beginTransactionSync()
+assert(sessionId == 'session-id-for-test', 'interactive transaction must return the opaque session id')
+assert(requests[5].url == 'http://127.0.0.1:3000/transaction/begin', 'interactive transaction must use the authenticated local sidecar')
+assert(requests[5].headers.Authorization == 'Bearer test-token-123456', 'session creation must authenticate')
+assert(requests[5].body == '{}', 'session creation must use the server-owned configured destination')
+
+registeredExports.executeSync('SELECT value FROM accounts WHERE id = ?', { 1 }, sessionId)
+assert(requests[6].url == 'http://127.0.0.1:3000/transaction/query', 'session queries must use the transaction endpoint')
+assert(requests[6].headers.Authorization == 'Bearer test-token-123456', 'session queries must authenticate')
+assert(requests[6].body:find('SELECT value FROM accounts WHERE id = ?', 1, true), 'session query must keep raw SQL placeholders')
+assert(requests[6].body:find('"params":%[1%]', 1), 'session query values must remain parameterized')
+assert(not requests[6].body:find('db.internal', 1, true), 'session query payload must not select a destination')
+
+local sessionCommitted, sessionOutcome = registeredExports.finishTransactionSync(sessionId, true)
+assert(sessionCommitted == true and sessionOutcome == 'committed', 'session finish must report confirmed commit')
+assert(requests[7].url == 'http://127.0.0.1:3000/transaction/finish', 'session finish must use the transaction endpoint')
+assert(requests[7].headers.Authorization == 'Bearer test-token-123456', 'session finish must authenticate')
+
 nextStatus, nextBody = 500, '{"error":"Database query failed"}'
 local httpOk, httpError = pcall(registeredExports.executeSync, 'SELECT broken')
 assert(not httpOk and tostring(httpError):find('HTTP 500', 1, true), 'HTTP query errors must propagate')
@@ -90,4 +114,4 @@ nextStatus, nextBody = 409, '{"success":false,"outcome":"rolled_back"}'
 local rolledBackOk, rolledBackOutcome = registeredExports.transactionSync({ 'UPDATE failed_test SET value = 1' })
 assert(rolledBackOk == false and rolledBackOutcome == 'rolled_back', 'confirmed rollback must remain distinguishable from timeout')
 
-print('oblsk_connector server security/error/transaction contract: 22/22 passed')
+print('oblsk_connector server security/error/transaction contract: passed')

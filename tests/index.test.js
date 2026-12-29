@@ -144,6 +144,38 @@ test('configures one server-owned destination and ignores operation destination 
     });
 });
 
+test('authenticated transaction sessions reuse the configured destination and bind query values', async () => {
+    const mysql = fakeMySql();
+    await withServer({ mysqlModule: mysql.module, PgPoolClass: class {}, authToken: TEST_TOKEN }, async (port) => {
+        await request(port, '/configure', {
+            body: { driver: 'mysql', host: 'db.internal', port: 3306, user: 'obelisk', password: 'secret', database: 'fivem' },
+        });
+
+        const begun = await request(port, '/transaction/begin', { body: { host: 'attacker.invalid', password: 'wrong' } });
+        assert.equal(begun.status, 200);
+        assert.equal(typeof begun.body.id, 'string');
+        assert.ok(begun.body.id.length >= 40);
+
+        const result = await request(port, '/transaction/query', {
+            body: { sessionId: begun.body.id, query: 'SELECT value FROM widgets WHERE value = ?', params: [9] },
+        });
+        assert.equal(result.status, 200);
+        assert.deepEqual(mysql.calls.executed.at(-1), {
+            sql: 'SELECT value FROM widgets WHERE value = ?',
+            values: [9],
+        });
+
+        const rejected = await request(port, '/transaction/query', {
+            body: { sessionId: begun.body.id, query: 'COMMIT' },
+        });
+        assert.equal(rejected.status, 500);
+        const finished = await request(port, '/transaction/finish', { body: { sessionId: begun.body.id, commit: true } });
+        assert.deepEqual(finished.body, { success: false, outcome: 'rolled_back' });
+        assert.equal(mysql.calls.commits, 0);
+        assert.equal(mysql.calls.rollbacks, 1);
+    });
+});
+
 test('preserves unsafe bigint insert ids as strings through the query endpoint', async () => {
     const mysql = fakeMySql();
     await withServer({ mysqlModule: mysql.module, PgPoolClass: class {}, authToken: TEST_TOKEN }, async (port) => {

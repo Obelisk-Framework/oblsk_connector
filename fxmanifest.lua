@@ -11,6 +11,8 @@ exports {
     'executeSync',
     'execute',
     'transactionSync',
+    'beginTransactionSync',
+    'finishTransactionSync',
     'isReady'
 }
 
