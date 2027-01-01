@@ -212,11 +212,15 @@ local function transactionSync(queries)
 
     print('[oblsk_connector] Executing transaction: ' .. #statements .. ' statement(s)')
 
-    PerformHttpRequest('http://127.0.0.1:3000/transaction', function(statusCode, response, headers)
-        local decoded, data = pcall(json.decode, response or '')
-        if decoded and type(data) == 'table' then
-            result = data
+    local responseStatus
+    PerformHttpRequest('http://127.0.0.1:3000/transaction', function(statusCode, response, headers, errorData)
+        responseStatus = statusCode
+        local body = response
+        if (statusCode == 400 or statusCode == 500) and not body and errorData then
+            body = errorData:match('^HTTP ' .. statusCode .. ': (.+)$')
         end
+        local decoded, data = pcall(json.decode, body or '')
+        if decoded and type(data) == 'table' then result = data end
         if statusCode ~= 200 then
             if statusCode ~= 0 then
                 print('[oblsk_connector] Transaction HTTP Error ' .. statusCode .. ': ' .. (response or 'No response'))
@@ -238,14 +242,16 @@ local function transactionSync(queries)
         return false, 'unknown'
     end
 
-    if result.outcome == 'committed' or result.outcome == 'rolled_back'
-        or result.outcome == 'not_started' or result.outcome == 'unknown' then
-        return result.success == true, result.outcome
+    if responseStatus == 400 or responseStatus == 500 then
+        if result.success == false and (result.outcome == 'rolled_back'
+            or result.outcome == 'not_started') then
+            return false, result.outcome
+        end
     end
 
     -- A legacy sidecar success response implies COMMIT completed. A legacy
     -- failure has no rollback proof, so keep it explicitly outcome-unknown.
-    if result.success == true then
+    if responseStatus == 200 and result.success == true then
         return true, 'committed'
     end
     return false, 'unknown'

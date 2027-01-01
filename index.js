@@ -199,16 +199,12 @@ const server = http.createServer(async (req, res) => {
                         res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                     } catch (error) {
                         let outcome = phase === 'beginning' ? 'not_started' : 'unknown';
-                        if (phase === 'active') {
+                        if (phase === 'active' || phase === 'committing') {
                             try {
                                 await client.query('ROLLBACK');
-                                outcome = 'rolled_back';
-                            } catch (rollbackError) {
-                                console.error('Rollback error:', rollbackError.message);
-                            }
-                        } else if (phase === 'committing') {
-                            try {
-                                await client.query('ROLLBACK');
+                                if (phase === 'active') {
+                                    outcome = 'rolled_back';
+                                }
                             } catch (rollbackError) {
                                 console.error('Rollback error:', rollbackError.message);
                             }
@@ -244,16 +240,12 @@ const server = http.createServer(async (req, res) => {
                     res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                 } catch (error) {
                     let outcome = phase === 'beginning' ? 'not_started' : 'unknown';
-                    if (phase === 'active') {
+                    if (phase === 'active' || phase === 'committing') {
                         try {
                             await connection.rollback();
-                            outcome = 'rolled_back';
-                        } catch (rollbackError) {
-                            console.error('Rollback error:', rollbackError.message);
-                        }
-                    } else if (phase === 'committing') {
-                        try {
-                            await connection.rollback();
+                            if (phase === 'active') {
+                                outcome = 'rolled_back';
+                            }
                         } catch (rollbackError) {
                             console.error('Rollback error:', rollbackError.message);
                         }
