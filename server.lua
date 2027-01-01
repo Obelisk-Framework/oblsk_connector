@@ -92,11 +92,8 @@ function MySQL.executeSync(query, params)
         database = MySQL.config.database
     })
 
-    print('[oblsk_connector] Executing query: ' .. outgoingQuery:sub(1, 100))
-    
     PerformHttpRequest('http://127.0.0.1:3000/query', function(statusCode, response, headers)
         if statusCode == 200 then
-            print('[oblsk_connector] Response: ' .. (response or 'nil'))
             local success, data = pcall(json.decode, response)
             if success and data then
                 result = data
@@ -197,7 +194,7 @@ local function transactionSync(queries)
         end
     end
 
-    local result = {}
+    local result = { success = false, outcome = 'unknown' }
     local requestDone = false
 
     local payload = json.encode({
@@ -210,17 +207,21 @@ local function transactionSync(queries)
         database = MySQL.config.database
     })
 
-    print('[oblsk_connector] Executing transaction: ' .. #statements .. ' statement(s)')
-
-    local responseStatus
     PerformHttpRequest('http://127.0.0.1:3000/transaction', function(statusCode, response, headers, errorData)
-        responseStatus = statusCode
         local body = response
         if (statusCode == 400 or statusCode == 500) and not body and errorData then
             body = errorData:match('^HTTP ' .. statusCode .. ': (.+)$')
         end
         local decoded, data = pcall(json.decode, body or '')
-        if decoded and type(data) == 'table' then result = data end
+        if decoded and type(data) == 'table' then
+            -- A legacy success response may omit outcome, but HTTP 200 proves commit.
+            if statusCode == 200 and data.success == true then
+                result = { success = true, outcome = 'committed' }
+            elseif (statusCode == 400 or statusCode == 500) and data.success == false
+                and (data.outcome == 'rolled_back' or data.outcome == 'not_started') then
+                result = { success = false, outcome = data.outcome }
+            end
+        end
         if statusCode ~= 200 then
             if statusCode ~= 0 then
                 print('[oblsk_connector] Transaction HTTP Error ' .. statusCode .. ': ' .. (response or 'No response'))
@@ -242,19 +243,7 @@ local function transactionSync(queries)
         return false, 'unknown'
     end
 
-    if responseStatus == 400 or responseStatus == 500 then
-        if result.success == false and (result.outcome == 'rolled_back'
-            or result.outcome == 'not_started') then
-            return false, result.outcome
-        end
-    end
-
-    -- A legacy sidecar success response implies COMMIT completed. A legacy
-    -- failure has no rollback proof, so keep it explicitly outcome-unknown.
-    if responseStatus == 200 and result.success == true then
-        return true, 'committed'
-    end
-    return false, 'unknown'
+    return result.success, result.outcome
 end
 
 local function init()
