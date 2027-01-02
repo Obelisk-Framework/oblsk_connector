@@ -4,6 +4,7 @@ const { spawn } = require('node:child_process');
 const net = require('node:net');
 const path = require('node:path');
 const { randomBytes } = require('node:crypto');
+const { PROFILE_PREFIX } = require('../query-profiler');
 
 const drivers = ['mysql', 'postgres'].map((driver) => {
     const prefix = `OBELISK_TEST_${driver.toUpperCase()}_`;
@@ -53,6 +54,16 @@ async function post(url, pathName, payload) {
     return { status: response.status, body: await response.json() };
 }
 
+async function waitForProfileRecord(records, startIndex, predicate) {
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+        const record = records.slice(startIndex).find(predicate);
+        if (record) return record;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Error('Sidecar did not write the expected query profile record');
+}
+
 test('transaction endpoint commits and rolls back on live MariaDB and PostgreSQL', {
     skip: enabled ? false : 'set OBELISK_RUN_DB_INTEGRATION=1 to run against disposable databases',
 }, async (t) => {
@@ -63,8 +74,21 @@ test('transaction endpoint commits and rolls back on live MariaDB and PostgreSQL
     const port = await freePort();
     const url = `http://127.0.0.1:${port}`;
     const child = spawn(process.execPath, [path.join(__dirname, '..', 'index.js')], {
-        env: { ...process.env, MYSQL_SERVER_PORT: String(port) },
-        stdio: 'ignore',
+        env: { ...process.env, MYSQL_SERVER_PORT: String(port), OBELISK_CONNECTOR_PROFILE: '1' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const profileRecords = [];
+    let stdoutBuffer = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+        stdoutBuffer += chunk;
+        const lines = stdoutBuffer.split('\n');
+        stdoutBuffer = lines.pop();
+        for (const line of lines) {
+            if (line.startsWith(`${PROFILE_PREFIX} `)) {
+                profileRecords.push(JSON.parse(line.slice(PROFILE_PREFIX.length + 1)));
+            }
+        }
     });
 
     try {
@@ -117,6 +141,17 @@ test('transaction endpoint commits and rolls back on live MariaDB and PostgreSQL
                     assert.equal(invariantFailure.status, 500);
                     assert.equal(invariantFailure.body.outcome, 'rolled_back');
                     assert.deepEqual(await selectIds(), [1, 2]);
+
+                    if (db.driver === 'postgres') {
+                        const profileStart = profileRecords.length;
+                        const cteInsert = await send(`/* CTE affected-row profile regression */ WITH source AS (SELECT generate_series(3, 5) AS id) INSERT INTO ${table} (id, value) SELECT id, id * 10 FROM source`);
+                        assert.equal(cteInsert.status, 200);
+                        const profile = await waitForProfileRecord(profileRecords, profileStart, (record) =>
+                            record.operation === 'query' && record.driver === 'postgres' && record.count === 3);
+                        assert.equal(profile.outcome, 'ok');
+                        assert.equal(profile.count, 3);
+                        assert.deepEqual(await selectIds(), [1, 2, 3, 4, 5]);
+                    }
                 } finally {
                     await send(`DROP TABLE ${table}`);
                 }
