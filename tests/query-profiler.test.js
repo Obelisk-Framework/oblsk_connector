@@ -10,16 +10,16 @@ test('profiling is disabled without reading the clock or writing logs', () => {
         now: () => { clockCalls += 1; return 0n; },
     });
 
-    const startedAt = profiler.start();
-    profiler.finish('query', 'mysql', startedAt, 'ok', 2);
+    const finish = profiler.start('query');
+    finish('mysql', 'ok', 2);
 
-    assert.equal(startedAt, null);
     assert.equal(clockCalls, 0);
     assert.deepEqual(logs, []);
+    assert.equal(finish, profiler.start('transaction'));
 });
 
 test('profiling writes duration and row/statement counts without SQL or params', () => {
-    const ticks = [1_000_000n, 13_500_000n, 20_000_000n, 22_000_000n];
+    const ticks = [1_000_000n, 13_500_000n, 20_000_000n, 22_000_000n, 30_000_000n, 30_000_000n];
     const logs = [];
     const profiler = createQueryProfiler({
         enabled: true,
@@ -27,8 +27,9 @@ test('profiling writes duration and row/statement counts without SQL or params',
         now: () => ticks.shift(),
     });
 
-    profiler.finish('query', 'postgres', profiler.start(), 'ok', 3);
-    profiler.finish('transaction', 'mysql', profiler.start(), 'error', 2);
+    profiler.start('query')('postgres', 'ok', 3);
+    profiler.start('transaction')('mysql', 'error', 2);
+    profiler.start('query')('unknown', 'error');
 
     const records = logs.map((line) => {
         assert.ok(line.startsWith(`${PROFILE_PREFIX} `));
@@ -38,5 +39,6 @@ test('profiling writes duration and row/statement counts without SQL or params',
     assert.deepEqual(records, [
         { operation: 'query', driver: 'postgres', duration_ms: 12.5, outcome: 'ok', count: 3 },
         { operation: 'transaction', driver: 'mysql', duration_ms: 2, outcome: 'error', count: 2 },
+        { operation: 'query', driver: 'unknown', duration_ms: 0, outcome: 'error', count: 0 },
     ]);
 });

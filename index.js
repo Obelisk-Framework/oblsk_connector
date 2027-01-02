@@ -64,7 +64,7 @@ const server = http.createServer(async (req, res) => {
         });
 
         req.on('end', async () => {
-            const startedAt = profiler.start();
+            const finishProfile = profiler.start('query');
             let driver = 'unknown';
             try {
                 const payload = JSON.parse(body);
@@ -77,7 +77,7 @@ const server = http.createServer(async (req, res) => {
                 const database = payload.database || 'fivem';
 
                 if (!query) {
-                    profiler.finish('query', driver, startedAt, 'rejected', 0);
+                    finishProfile(driver, 'rejected', 0);
                     res.writeHead(400);
                     res.end(JSON.stringify({ error: 'No query provided' }));
                     return;
@@ -94,6 +94,8 @@ const server = http.createServer(async (req, res) => {
                     // throws on a non-array values argument.
                     const values = Array.isArray(payload.params) ? payload.params : [];
                     const result = await pool.query(text, values);
+                    const count = result.rowCount ?? result.rows.length;
+                    finishProfile(driver, 'ok', count);
 
                     if (/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) {
                         // With RETURNING <pk> (see QueryBuilder:insert), the first
@@ -106,14 +108,12 @@ const server = http.createServer(async (req, res) => {
                         // (string or otherwise) for genuinely huge bigints.
                         const numericInsertId = Number(rawInsertId);
                         const insertId = Number.isSafeInteger(numericInsertId) ? numericInsertId : rawInsertId;
-                        profiler.finish('query', driver, startedAt, 'ok', result.rowCount || 0);
                         res.writeHead(200);
                         res.end(JSON.stringify({
                             insertId: insertId || 0,
                             affectedRows: result.rowCount || 0
                         }));
                     } else {
-                        profiler.finish('query', driver, startedAt, 'ok', result.rows.length);
                         res.writeHead(200);
                         res.end(JSON.stringify(result.rows));
                     }
@@ -125,7 +125,7 @@ const server = http.createServer(async (req, res) => {
                 try {
                     const [rows] = await connection.query(query);
                     const count = Array.isArray(rows) ? rows.length : Number(rows.affectedRows || 0);
-                    profiler.finish('query', driver, startedAt, 'ok', count);
+                    finishProfile(driver, 'ok', count);
 
                     // For INSERT/UPDATE/DELETE queries, return metadata
                     if (rows.insertId !== undefined || rows.affectedRows !== undefined) {
@@ -143,7 +143,7 @@ const server = http.createServer(async (req, res) => {
                     connection.release();
                 }
             } catch (error) {
-                profiler.finish('query', driver, startedAt, 'error', 0);
+                finishProfile(driver, 'error', 0);
                 console.error('Query error:', error.message);
                 res.writeHead(500);
                 res.end(JSON.stringify({ error: error.message }));
@@ -157,7 +157,7 @@ const server = http.createServer(async (req, res) => {
         });
 
         req.on('end', async () => {
-            const startedAt = profiler.start();
+            const finishProfile = profiler.start('transaction');
             let driver = 'unknown';
             let statementCount = 0;
             try {
@@ -172,7 +172,7 @@ const server = http.createServer(async (req, res) => {
                 const database = payload.database || 'fivem';
 
                 if (!Array.isArray(queries) || queries.length === 0) {
-                    profiler.finish('transaction', driver, startedAt, 'rejected', 0);
+                    finishProfile(driver, 'rejected', 0);
                     res.writeHead(400);
                     res.end(JSON.stringify({ success: false, outcome: 'not_started', error: 'No queries provided' }));
                     return;
@@ -195,12 +195,12 @@ const server = http.createServer(async (req, res) => {
                         phase = 'committing';
                         await client.query('COMMIT');
                         phase = 'committed';
-                        profiler.finish('transaction', driver, startedAt, 'ok', queries.length);
+                        finishProfile(driver, 'ok', queries.length);
                         res.writeHead(200);
                         res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                     } catch (error) {
                         const outcome = await rollbackOutcome(phase, () => client.query('ROLLBACK'));
-                        profiler.finish('transaction', driver, startedAt, 'error', queries.length);
+                        finishProfile(driver, 'error', queries.length);
                         console.error('Transaction error:', error.message);
                         res.writeHead(500);
                         res.end(JSON.stringify({ success: false, outcome, error: error.message }));
@@ -226,12 +226,12 @@ const server = http.createServer(async (req, res) => {
                     phase = 'committing';
                     await connection.commit();
                     phase = 'committed';
-                    profiler.finish('transaction', driver, startedAt, 'ok', queries.length);
+                    finishProfile(driver, 'ok', queries.length);
                     res.writeHead(200);
                     res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                 } catch (error) {
                     const outcome = await rollbackOutcome(phase, () => connection.rollback());
-                    profiler.finish('transaction', driver, startedAt, 'error', queries.length);
+                    finishProfile(driver, 'error', queries.length);
                     console.error('Transaction error:', error.message);
                     res.writeHead(500);
                     res.end(JSON.stringify({ success: false, outcome, error: error.message }));
@@ -239,7 +239,7 @@ const server = http.createServer(async (req, res) => {
                     connection.release();
                 }
             } catch (error) {
-                profiler.finish('transaction', driver, startedAt, 'error', statementCount);
+                finishProfile(driver, 'error', statementCount);
                 console.error('Transaction error:', error.message);
                 res.writeHead(500);
                 res.end(JSON.stringify({ success: false, outcome: 'not_started', error: error.message }));
