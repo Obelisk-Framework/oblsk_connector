@@ -1,7 +1,7 @@
 const http = require('http');
 const mysql = require('mysql2/promise');
 const { Pool: PgPool } = require('pg');
-const { assertExpectedAffectedRows } = require('./transaction-invariants');
+const { assertExpectedAffectedRows, rollbackOutcome } = require('./transaction-invariants');
 
 const PORT = process.env.MYSQL_SERVER_PORT || 3000;
 
@@ -162,7 +162,7 @@ const server = http.createServer(async (req, res) => {
 
                 if (!Array.isArray(queries) || queries.length === 0) {
                     res.writeHead(400);
-                    res.end(JSON.stringify({ success: false, error: 'No queries provided' }));
+                    res.end(JSON.stringify({ success: false, outcome: 'not_started', error: 'No queries provided' }));
                     return;
                 }
 
@@ -172,26 +172,26 @@ const server = http.createServer(async (req, res) => {
 
                 if (driver === 'postgres') {
                     const client = await pool.connect();
+                    let phase = 'beginning';
                     try {
                         await client.query('BEGIN');
+                        phase = 'active';
                         for (const item of queries) {
                             const text = toPositionalParams(item.query);
                             const vals = Array.isArray(item.values) ? item.values : [];
                             const result = await client.query(text, vals);
                             assertExpectedAffectedRows(item, result.rowCount);
                         }
+                        phase = 'committing';
                         await client.query('COMMIT');
+                        phase = 'committed';
                         res.writeHead(200);
-                        res.end(JSON.stringify({ success: true }));
+                        res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                     } catch (error) {
-                        try {
-                            await client.query('ROLLBACK');
-                        } catch (rollbackError) {
-                            console.error('Rollback error:', rollbackError.message);
-                        }
+                        const outcome = await rollbackOutcome(phase, () => client.query('ROLLBACK'));
                         console.error('Transaction error:', error.message);
                         res.writeHead(500);
-                        res.end(JSON.stringify({ success: false, error: error.message }));
+                        res.end(JSON.stringify({ success: false, outcome, error: error.message }));
                     } finally {
                         client.release();
                     }
@@ -202,32 +202,32 @@ const server = http.createServer(async (req, res) => {
 
                 // All statements run on this single connection inside one
                 // transaction, so START TRANSACTION / COMMIT actually apply.
+                let phase = 'beginning';
                 try {
                     await connection.beginTransaction();
+                    phase = 'active';
                     for (const item of queries) {
                         const sql = typeof item === 'string' ? item : item.query;
                         const [result] = await connection.query(sql);
                         assertExpectedAffectedRows(item, result.affectedRows);
                     }
+                    phase = 'committing';
                     await connection.commit();
+                    phase = 'committed';
                     res.writeHead(200);
-                    res.end(JSON.stringify({ success: true }));
+                    res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                 } catch (error) {
-                    try {
-                        await connection.rollback();
-                    } catch (rollbackError) {
-                        console.error('Rollback error:', rollbackError.message);
-                    }
+                    const outcome = await rollbackOutcome(phase, () => connection.rollback());
                     console.error('Transaction error:', error.message);
                     res.writeHead(500);
-                    res.end(JSON.stringify({ success: false, error: error.message }));
+                    res.end(JSON.stringify({ success: false, outcome, error: error.message }));
                 } finally {
                     connection.release();
                 }
             } catch (error) {
                 console.error('Transaction error:', error.message);
                 res.writeHead(500);
-                res.end(JSON.stringify({ success: false, error: error.message }));
+                res.end(JSON.stringify({ success: false, outcome: 'not_started', error: error.message }));
             }
         });
     } else if (req.url === '/health') {
