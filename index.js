@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const mysql = require('mysql2/promise');
 const { Pool: PgPool } = require('pg');
+const { assertExpectedAffectedRows } = require('./transaction-invariants');
 const { TransactionSessions } = require('./transaction-sessions');
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -134,18 +135,6 @@ function toPositionalParams(query) {
         i += 1;
     }
     return out;
-}
-
-function assertExpectedAffectedRows(item, result) {
-    if (typeof item !== 'object' || item === null || item.expectedAffectedRows === undefined) return;
-    const expected = Number(item.expectedAffectedRows);
-    if (!Number.isInteger(expected) || expected < 0) {
-        throw new Error('Invalid expectedAffectedRows transaction invariant');
-    }
-    const actual = Number(result.rowCount ?? result.affectedRows ?? 0);
-    if (actual !== expected) {
-        throw new Error(`Transaction invariant failed: expected ${expected} affected row(s), got ${actual}`);
-    }
 }
 
 function createConnectorServer({
@@ -445,7 +434,7 @@ function createConnectorServer({
                                 const query = typeof item === 'string' ? item : item.query;
                                 const values = typeof item === 'string' || !Array.isArray(item.values) ? [] : item.values;
                                 const statementResult = await client.query(toPositionalParams(query), values);
-                                assertExpectedAffectedRows(item, statementResult);
+                                assertExpectedAffectedRows(item, statementResult.rowCount);
                             }
                             commitStarted = true;
                             await client.query('COMMIT');
@@ -484,7 +473,7 @@ function createConnectorServer({
                             const query = typeof item === 'string' ? item : item.query;
                             const values = typeof item === 'string' || !Array.isArray(item.values) ? [] : item.values;
                             const [statementResult] = await connection.execute(query, values);
-                            assertExpectedAffectedRows(item, statementResult);
+                            assertExpectedAffectedRows(item, statementResult.affectedRows);
                         }
                         commitStarted = true;
                         await connection.commit();
