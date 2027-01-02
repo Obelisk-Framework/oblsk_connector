@@ -9,4 +9,16 @@ function assertExpectedAffectedRows(item, affectedRows) {
     }
 }
 
-module.exports = { assertExpectedAffectedRows };
+async function rollbackOutcome(phase, rollback) {
+    if (phase !== 'active' && phase !== 'committing') return 'unknown';
+
+    try {
+        await rollback();
+        return phase === 'active' ? 'rolled_back' : 'unknown';
+    } catch (rollbackError) {
+        console.error('Rollback error:', rollbackError.message);
+        return 'unknown';
+    }
+}
+
+module.exports = { assertExpectedAffectedRows, rollbackOutcome };
