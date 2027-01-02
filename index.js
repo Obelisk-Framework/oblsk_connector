@@ -1,7 +1,7 @@
 const http = require('http');
 const mysql = require('mysql2/promise');
 const { Pool: PgPool } = require('pg');
-const { assertExpectedAffectedRows } = require('./transaction-invariants');
+const { assertExpectedAffectedRows, rollbackOutcome } = require('./transaction-invariants');
 
 const PORT = process.env.MYSQL_SERVER_PORT || 3000;
 
@@ -188,17 +188,7 @@ const server = http.createServer(async (req, res) => {
                         res.writeHead(200);
                         res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                     } catch (error) {
-                        let outcome = phase === 'beginning' ? 'not_started' : 'unknown';
-                        if (phase === 'active' || phase === 'committing') {
-                            try {
-                                await client.query('ROLLBACK');
-                                if (phase === 'active') {
-                                    outcome = 'rolled_back';
-                                }
-                            } catch (rollbackError) {
-                                console.error('Rollback error:', rollbackError.message);
-                            }
-                        }
+                        const outcome = await rollbackOutcome(phase, () => client.query('ROLLBACK'));
                         console.error('Transaction error:', error.message);
                         res.writeHead(500);
                         res.end(JSON.stringify({ success: false, outcome, error: error.message }));
@@ -227,17 +217,7 @@ const server = http.createServer(async (req, res) => {
                     res.writeHead(200);
                     res.end(JSON.stringify({ success: true, outcome: 'committed' }));
                 } catch (error) {
-                    let outcome = phase === 'beginning' ? 'not_started' : 'unknown';
-                    if (phase === 'active' || phase === 'committing') {
-                        try {
-                            await connection.rollback();
-                            if (phase === 'active') {
-                                outcome = 'rolled_back';
-                            }
-                        } catch (rollbackError) {
-                            console.error('Rollback error:', rollbackError.message);
-                        }
-                    }
+                    const outcome = await rollbackOutcome(phase, () => connection.rollback());
                     console.error('Transaction error:', error.message);
                     res.writeHead(500);
                     res.end(JSON.stringify({ success: false, outcome, error: error.message }));
